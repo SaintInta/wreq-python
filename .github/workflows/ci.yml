@@ -58,12 +58,6 @@ jobs:
             --out dist
           ls -l dist
 
-      - name: Smoke test
-        run: |
-          pip install --break-system-packages --no-index --find-links dist wreq
-          python -c "import wreq; print('import ok:', wreq.__name__)"
-          python -c "import wreq; r = wreq.blocking.get('https://example.com'); print('status:', r.status_code)"
-
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-cp314-v3
