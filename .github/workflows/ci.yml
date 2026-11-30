@@ -14,10 +14,31 @@ permissions:
   contents: write
 
 env:
-  # 严禁 native：runner CPU 可能支持 AVX-512，会生成目标机无法执行的指令。
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v3"
-  CFLAGS: "-O3 -march=x86-64-v3 -mtune=generic"
-  CXXFLAGS: "-O3 -march=x86-64-v3 -mtune=generic"
+  # Rust：target-cpu=v3 已隐含不含 AVX-512，这里再显式 -target-feature 防止
+  # 某个 crate 的 build.rs 追加 target_feature 把 AVX-512 开回来。
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+    -C target-cpu=x86-64-v3
+    -C target-feature=-avx512f,-avx512bw,-avx512vl,-avx512dq,-avx512cd,
+    -avx512vbmi,-avx512vbmi2,-avx512vnni,-avx512bitalg,-avx512vpopcntdq,
+    -avx512ifma,-avx512fp16,-avx512bf16
+
+  # C/C++：显式 -mno-avx512*。这样 autoconf / CMake 探测时 __AVX512F__ 不会定义，
+  # jemalloc、aws-lc 等 C 代码里的 #ifdef __AVX512F__ 分支不会被编译。
+  CFLAGS: >-
+    -O3 -march=x86-64-v3 -mtune=generic
+    -mno-avx512f -mno-avx512bw -mno-avx512vl -mno-avx512dq -mno-avx512cd
+    -mno-avx512vbmi -mno-avx512vbmi2 -mno-avx512vnni -mno-avx512bitalg
+    -mno-avx512vpopcntdq -mno-avx512ifma -mno-avx512fp16 -mno-avx512bf16
+  CXXFLAGS: >-
+    -O3 -march=x86-64-v3 -mtune=generic
+    -mno-avx512f -mno-avx512bw -mno-avx512vl -mno-avx512dq -mno-avx512cd
+    -mno-avx512vbmi -mno-avx512vbmi2 -mno-avx512vnni -mno-avx512bitalg
+    -mno-avx512vpopcntdq -mno-avx512ifma -mno-avx512fp16 -mno-avx512bf16
+
+  # 关键：.S 汇编文件不受 -mno-avx512* 控制。aws-lc / openssl 风格的项目
+  # 会读这个变量来跳过汇编实现（走纯 C 路径，性能略降，但保证无 AVX-512）。
+  OPENSSL_NO_ASM: "1"
+
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -31,7 +52,7 @@ jobs:
           pacman -Syu --noconfirm
           pacman -S --needed --noconfirm \
             base-devel cmake clang llvm lld perl pkgconf git \
-            curl python python-pip nodejs rustup
+            curl python python-pip nodejs rustup binutils unzip
 
       - name: Initialize Rust
         run: |
@@ -57,6 +78,31 @@ jobs:
             --compatibility linux \
             --out dist
           ls -l dist
+
+      - name: Verify no AVX-512 in wheel
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/wheel-check && mkdir -p /tmp/wheel-check
+          WHL=$(ls dist/*.whl | head -1)
+          echo "Checking $WHL"
+          unzip -q -o "$WHL" -d /tmp/wheel-check
+
+          FOUND=0
+          while IFS= read -r -d '' so; do
+            echo "--- $so"
+            # zmm 寄存器 或 AVX-512 掩码寄存器 k0-k7
+            if llvm-objdump -d "$so" | grep -qE 'zmm[0-9]|%k[0-7]\b'; then
+              echo "::error::AVX-512 instructions found in $so"
+              llvm-objdump -d "$so" | grep -E 'zmm[0-9]|%k[0-7]\b' | head -20
+              FOUND=1
+            fi
+          done < <(find /tmp/wheel-check -name '*.so' -print0)
+
+          if [ "$FOUND" -ne 0 ]; then
+            echo "::error::Wheel contains AVX-512; not safe for x86-64-v3."
+            exit 1
+          fi
+          echo "OK: no AVX-512 detected"
 
       - uses: actions/upload-artifact@v4
         with:
