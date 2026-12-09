@@ -15,10 +15,8 @@ crate-type = ["cdylib"]
 doctest = false
 
 [features]
-# 移除 abi3：产物为版本绑定的 cp314 wheel，PyO3 走完整 C-API。
-default = ["jemalloc"]
+default = ["mimalloc"]
 
-# 内存分配器（二者互斥，同时启用会触发 compile_error!）
 jemalloc = ["dep:tikv-jemallocator"]
 mimalloc = ["dep:mimalloc"]
 
